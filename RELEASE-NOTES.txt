@@ -1,2 +1,2 @@
-0.5.4
-Fixed app installation options in settings.
+0.5.5
+Updated National League and Liiga games to show home teams first with centred team headings.

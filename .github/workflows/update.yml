@@ -43,7 +43,7 @@ jobs:
       - run: node --check site/app.js
       - run: node --check site/install.js
       - run: npm install --no-save --package-lock=false jsdom@26
-      - run: node --test tests/test_install.cjs
+      - run: node --test tests/*.cjs
       - run: python -m py_compile update.py
       - run: python -m unittest discover -s tests
       - uses: actions/cache@v4

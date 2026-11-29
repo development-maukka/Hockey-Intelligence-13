@@ -1,0 +1,22 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),{JSDOM}=require('jsdom'),fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(__dirname,'..');
+function fixture(){
+ const game={id:7,startTimeUTC:'2026-11-28T18:45:00Z',gameState:'OFF',homeTeam:{abbrev:'HOM',score:4,sog:35},awayTeam:{abbrev:'AWY',score:1,sog:15}};
+ const box={...game,scoring:{status:'ok',goals:[{time:'01:02',team:'HOM',scorer:'Home Scorer',assists:['Home Assist'],homeScore:1,awayScore:0}]},playerByGameStats:{homeTeam:{forwards:[{name:'Home Skater'}],goalies:[]},awayTeam:{forwards:[{name:'Away Skater'}],goalies:[]}}};
+ const details={source:'NHL',games:{7:{status:'ok',data:box}},history:{HOM:{status:'ok',games:[{date:game.startTimeUTC,home:'HOM',away:'AWY',home_score:4,away_score:1,outcome:'REG',result:'W'}]}}};
+ const eu=source=>({source,games:[{game_id:7,date:game.startTimeUTC,status:'finished',home_team_id:11,away_team_id:22,home_team_name:'Home Club',away_team_name:'Away Club',score_home:4,score_away:1}],standings:[{team_id:11,team_name:'Home Club',team_code:'HOM',team_logo:'https://example.org/h.png'},{team_id:22,team_name:'Away Club',team_code:'AWY',team_logo:'https://example.org/a.png'}],details:{...details,source,history:{11:details.history.HOM}},form:[{team_id:11,team_name:'Home Club',games:1,wins:1,losses:0,ot_losses:0}]});
+ return {updated:game.startTimeUTC,games:[game],details,standings:[{teamAbbrev:{default:'HOM'},l10Wins:1,l10Losses:0,l10OtLosses:0}],leagues:{nl:eu('National League'),liiga:eu('Liiga')}};
+}
+for(const lang of ['fi','de','en','fr'])for(const league of ['nl','liiga','nhl'])test(`${league} team, score and detail order in ${lang}`,async()=>{
+ const d=fixture(),before=JSON.stringify(d),dom=new JSDOM(fs.readFileSync(path.join(root,'site/index.html'),'utf8'),{url:'https://example.org/',runScripts:'outside-only'}),w=dom.window;
+ Object.defineProperty(w.navigator,'language',{value:lang});w.matchMedia=()=>({matches:false,addEventListener(){}});w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};w.HTMLDialogElement.prototype.showModal=function(){this.open=true};w.HTMLDialogElement.prototype.close=function(){this.open=false};w.fetch=async()=>({ok:true,json:async()=>d});
+ try{
+  w.eval(fs.readFileSync(path.join(root,'site/app.js'),'utf8'));await new Promise(r=>setImmediate(r));
+  [...w.document.querySelectorAll('#leagues button')].find(b=>b.textContent===({nl:'National League',liiga:'Liiga',nhl:'NHL'})[league]).click();w.go('games');
+  const homeFirst=league!=='nhl',row=w.document.querySelector('#main tbody tr'),headers=[...w.document.querySelectorAll('#main th')].map(x=>x.textContent),label=lang==='fi'?['Koti','Vieras']:lang==='de'?['Heim','Gast']:['Home','Away'];
+  if(homeFirst){assert.deepEqual([headers[1],headers[3]],label);assert.equal(row.children[1].textContent,'HOM');assert.equal(row.children[2].textContent,'4 : 1');assert.equal(row.children[3].textContent,'AWY');assert.equal(w.getComputedStyle(w.document.querySelectorAll('#main th')[1]).textAlign,'center');assert.equal(w.getComputedStyle(w.document.querySelectorAll('#main th')[3]).textAlign,'center')}
+  else{assert.deepEqual([headers[0],headers[2]],[label[1],label[0]]);assert.equal(row.children[0].textContent,'AWY');assert.equal(row.children[1].textContent,'1 : 4');assert.equal(row.children[2].textContent,'HOM')}
+  row.querySelector('button').click();const body=w.document.querySelector('#detail-content');assert.equal(body.querySelector('h3').textContent,homeFirst?'HOM 4 : 1 AWY':'AWY 1 : 4 HOM');assert.equal(body.querySelector('.goal-heading strong').textContent,homeFirst?'1 : 0':'0 : 1');const shots=body.querySelector('table');assert.deepEqual([...shots.querySelectorAll('thead th')].slice(1).map(x=>x.textContent),homeFirst?['HOM','AWY']:['AWY','HOM']);assert.deepEqual([...shots.querySelectorAll('tbody td')].slice(1).map(x=>x.textContent),homeFirst?['35','15']:['15','35']);assert(body.querySelectorAll('table')[1].textContent.includes(homeFirst?'Home Skater':'Away Skater'));
+  w.document.querySelector('#detail-close').click();w.go('form');w.document.querySelector('#main tbody button').click();const history=w.document.querySelector('#detail-content tbody tr');assert.equal(history.children[1].textContent,homeFirst?'HOM – AWY':'AWY @ HOM');assert.equal(history.children[2].textContent,homeFirst?'4 : 1':'1 : 4');assert.equal(JSON.stringify(d),before);
+ }finally{dom.window.close()}
+});
