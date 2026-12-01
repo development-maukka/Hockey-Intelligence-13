@@ -1,2 +1,2 @@
-0.5.5
-Updated National League and Liiga games to show home teams first with centred team headings.
+0.5.6
+Fixed National League and Liiga game dates to use European day–month format.
