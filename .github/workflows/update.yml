@@ -17,7 +17,12 @@ on:
       - 'requirements*.txt'
       - 'README.md'
   schedule:
-    - cron: '17 5,6,11,17,21 * * *'
+    # Early collection and independent follow-up runs aim for fresh data by 05:00.
+    # GitHub schedules are best effort and may be delayed or skipped.
+    - cron: '37 2,3,4 * * *'
+      timezone: Europe/Zurich
+    - cron: '17 4,6,7,12,18,22 * * *'
+      timezone: Europe/Zurich
 permissions:
   contents: read
   actions: read
@@ -29,9 +34,10 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url || steps.deploy_final.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -65,11 +71,61 @@ jobs:
             const name = `github-pages-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`;
             for (let attempt = 0; attempt < 12; attempt++) {
               const response = await github.rest.actions.listWorkflowRunArtifacts({owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId});
-              if (response.data.artifacts.filter(a => a.name === name && !a.expired).length === 1) return;
+              if (response.data.artifacts.filter(a => a.name === name && !a.expired).length === 1) {
+                // The artifact listing used by deploy-pages can lag behind this API.
+                await new Promise(resolve => setTimeout(resolve, 30000));
+                return;
+              }
               await new Promise(resolve => setTimeout(resolve, 5000));
             }
             core.setFailed("Pages artifact metadata did not become available.");
       - uses: actions/deploy-pages@v4
         id: deploy
+        continue-on-error: true
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Wait before retrying publication
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - uses: actions/deploy-pages@v4
+        id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Wait before final publication attempt
+        if: steps.deploy_retry.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/deploy-pages@v4
+        id: deploy_final
+        if: steps.deploy_retry.outcome == 'failure'
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify the public dashboard contains this update
+        env:
+          PAGE_URL: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url || steps.deploy_final.outputs.page_url }}
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          from pathlib import Path
+          expected = json.loads(Path('site/data.json').read_text())['updated']
+          page = os.environ['PAGE_URL']
+          if not page.startswith('https://'):
+              raise SystemExit('No successful HTTPS deployment URL was returned.')
+          for attempt in range(12):
+              try:
+                  url = page.rstrip('/') + '/data.json?verify=' + str(time.time_ns())
+                  request = urllib.request.Request(url, headers={'Cache-Control': 'no-cache'})
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      actual = json.load(response)['updated']
+                  if actual == expected:
+                      print('Verified public dashboard update:', actual)
+                      break
+                  print('Waiting for the new dashboard data to become public.')
+              except (OSError, ValueError, KeyError) as exc:
+                  print('Public verification retry:', type(exc).__name__)
+              if attempt < 11:
+                  time.sleep(10)
+          else:
+              raise SystemExit('The public dashboard did not serve this update.')
+          PY
